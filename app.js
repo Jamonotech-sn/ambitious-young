@@ -161,6 +161,7 @@ function renderLogin(message = '') {
       <div class="field"><label for="mdp">Mot de passe</label><input id="mdp" name="mdp" type="password" autocomplete="current-password" required placeholder="••••••••"></div>
       <button class="btn lift" type="submit">Se connecter ${ICON.arrow}</button>
     </form>
+    <button type="button" class="btn btn-ghost a d4" data-act="signup">Première fois ? Crée ton compte</button>
     <p class="small muted a d4" style="text-align: center">Mot de passe oublié ? <a href="${waLink('Bonjour Maya, j\'ai oublié mon mot de passe Ambitious Young.')}" target="_blank" rel="noopener" style="font-weight: 600">Écris à Maya</a></p>
   </div>`;
   document.getElementById('login').addEventListener('submit', async (e) => {
@@ -170,6 +171,48 @@ function renderLogin(message = '') {
     const email = ident.includes('@') ? ident : `${ident}@${EMAIL_DOMAIN}`;
     const { error } = await sb.auth.signInWithPassword({ email, password: e.target.mdp.value });
     if (error) { renderLogin('Identifiant ou mot de passe incorrect.'); }
+  });
+}
+
+// ---------- Écran : création de compte ----------
+function renderSignup(message = '', values = {}) {
+  app.innerHTML = `
+  <div class="hero" style="height: 220px">
+    <img src="assets/connexion.jpg" alt="" style="object-position: center 40%">
+    <button type="button" class="back" data-act="login" aria-label="Retour à la connexion" style="border: 0">${ICON.back}</button>
+    <div class="hero-text a"><span class="tag" style="color: var(--rose-pale)">Bienvenue chez Ambitious Young</span><h1 style="font-size: 30px; line-height: 1.08">Crée ton compte</h1></div>
+  </div>
+  <div class="page" style="gap: 20px">
+    <p class="muted a d1" style="font-size: 15px; line-height: 1.55">Tu fais ça une seule fois. Ensuite, tu te connectes avec ton identifiant et ton mot de passe.</p>
+    <form id="signup" class="a d2" style="display: flex; flex-direction: column; gap: 16px" novalidate>
+      ${message ? `<div class="error" role="alert">${esc(message)}</div>` : ''}
+      <div class="field"><label for="prenom">Ton prénom</label><input id="prenom" name="prenom" maxlength="40" required autocomplete="given-name" value="${esc(values.prenom)}" placeholder="ex. Awa"></div>
+      <div class="field"><label for="ident">Choisis ton identifiant</label><input id="ident" name="ident" maxlength="30" required autocapitalize="none" autocomplete="username" value="${esc(values.ident)}" placeholder="ex. awa.diop"><span class="small muted">Lettres, chiffres, point ou tiret, sans espace ni accent.</span></div>
+      <div class="field"><label for="mdp">Choisis ton mot de passe</label><input id="mdp" name="mdp" type="password" minlength="6" required autocomplete="new-password" placeholder="6 caractères minimum"></div>
+      <div class="field"><label for="code">Code d'invitation</label><input id="code" name="code" required autocapitalize="none" autocomplete="off" value="${esc(values.code)}" placeholder="Donné par Maya dans le groupe"></div>
+      <button class="btn lift" type="submit">Créer mon compte ${ICON.arrow}</button>
+    </form>
+    <p class="small muted" style="text-align: center">Tu as déjà un compte ? <a href="#" data-act="login" style="font-weight: 600">Connecte-toi</a></p>
+  </div>`;
+  document.getElementById('signup').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const v = { prenom: f.prenom.value.trim(), ident: f.ident.value.trim().toLowerCase(), code: f.code.value.trim() };
+    if (!v.prenom) return renderSignup('Écris ton prénom.', v);
+    if (!/^[a-z0-9][a-z0-9._-]{2,29}$/.test(v.ident)) return renderSignup("Ton identifiant doit faire au moins 3 caractères : lettres, chiffres, point ou tiret, sans espace ni accent.", v);
+    if (f.mdp.value.length < 6) return renderSignup('Ton mot de passe doit faire au moins 6 caractères.', v);
+    if (!v.code) return renderSignup("Écris le code d'invitation donné par Maya.", v);
+    const btn = f.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Création en cours…';
+    const { data, error } = await sb.auth.signUp({ email: `${v.ident}@${EMAIL_DOMAIN}`, password: f.mdp.value, options: { data: { prenom: v.prenom, code: v.code } } });
+    if (error) {
+      const m = String(error.message || '');
+      const msg = /already|registered|exists/i.test(m) ? 'Cet identifiant est déjà pris. Choisis-en un autre.'
+        : /database|invitation|saving/i.test(m) ? "Le code d'invitation n'est pas bon. Vérifie-le dans le groupe WhatsApp."
+        : /password/i.test(m) ? 'Ce mot de passe est trop faible. Choisis-en un plus long.'
+        : "La création n'a pas marché. Vérifie ta connexion et réessaie.";
+      return renderSignup(msg, v);
+    }
+    if (!data.session) renderLogin('Ton compte est créé. Connecte-toi avec ton identifiant et ton mot de passe.');
   });
 }
 
@@ -483,7 +526,7 @@ function renderMaya() {
       </div>`).join('') || '<p class="muted">Ajoute d\'abord des membres.</p>'}
     <div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 8px">
       <h2 style="font-size: 20px">Ajouter une fille</h2>
-      <p class="small muted">Dans Supabase : Authentication → Users → Add user → Create new user. E-mail : <b>identifiant@${EMAIL_DOMAIN}</b> (ex. awa.diop@${EMAIL_DOMAIN}), un mot de passe, et coche « Auto Confirm User ». Donne-lui ensuite son identifiant (awa.diop) et son mot de passe.</p>
+      <p class="small muted">Envoie-lui l'adresse du site et le code d'invitation dans le groupe WhatsApp. Elle clique sur « Première fois ? Crée ton compte » et apparaît ici toute seule.</p>
     </div>
   </div>`, 'maya');
 }
@@ -526,6 +569,8 @@ app.addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(text); el.textContent = 'Copié'; } catch { el.textContent = 'Sélectionne le texte pour le copier'; }
   } else if (act === 'tab') { S.rankTab = el.dataset.tab; renderClassement(); }
   else if (act === 'logout') { await sb.auth.signOut(); }
+  else if (act === 'signup') { renderSignup(); }
+  else if (act === 'login') { e.preventDefault(); renderLogin(); }
   else if (act === 'valider' || act === 'refaire') { el.disabled = true; await decide(el.dataset.id, act === 'valider'); }
   else if (act === 'bonus') { el.disabled = true; await giveBonus(el.dataset.id, Number(el.dataset.pts), el.dataset.raison); }
 });
