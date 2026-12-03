@@ -10,6 +10,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById('app');
 const POINTS_DEFI = 100;
+const POINTS_THEME = 150;
 const SECTION_IMG = {
   'Les bases': 'assets/explorer.jpg',
   'Community management': 'assets/structurer.jpg',
@@ -17,7 +18,7 @@ const SECTION_IMG = {
 };
 const SECTION_WEEKS = { 'Les bases': 'Semaines 1 et 2', 'Community management': 'Semaines 3 et 4', 'E-commerce': 'Semaines 5 et 6' };
 
-const S = { user: null, me: null, profiles: [], defis: [], subs: [], prog: [], bonus: [], messages: [], rankTab: 'semaine', loaded: false };
+const S = { user: null, me: null, profiles: [], defis: [], subs: [], prog: [], bonus: [], messages: [], secrets: [], theme: null, rankTab: 'semaine', loaded: false };
 let msgTimer = null;
 
 // ---------- Petits outils ----------
@@ -51,6 +52,34 @@ function weekStart() {
   const d = new Date();
   const day = (d.getUTCDay() + 6) % 7; // lundi = 0 (heure de Dakar = UTC)
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day));
+}
+function monthStart() {
+  const d = new Date();
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+}
+function monthLabel() {
+  return new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+const fmtDay = (iso) => new Date(iso).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+function explHtml(t) {
+  return String(t || '').split('\n').filter((l) => l.trim()).map((l) => {
+    const i = l.indexOf(' : ');
+    return `<p style="font-size: 15px; line-height: 1.6">${i > 0 ? `<b>${esc(l.slice(0, i))}</b> : ${esc(l.slice(i + 3))}` : esc(l)}</p>`;
+  }).join('');
+}
+function defsHtml(defs, title) {
+  const keys = Object.keys(defs || {});
+  if (!keys.length) return '';
+  return `<div style="padding: 16px 18px; border-radius: 18px; background: var(--sable); display: flex; flex-direction: column; gap: 8px"><span class="tag" style="color: var(--rose-texte)">${title}</span>${keys.map((k) => `<p style="font-size: 14px; line-height: 1.5"><b>${esc(k)}</b> : ${esc(defs[k])}</p>`).join('')}</div>`;
+}
+function themeBanner(cls = 'a d1') {
+  const t = S.theme; if (!t) return '';
+  return `<div class="${cls}" style="padding: 16px 18px; border-radius: 20px; background: var(--rose-fond); border: 1px solid var(--rose-pale); display: flex; flex-direction: column; gap: 4px">
+    <span class="tag" style="color: #7E2C42">Thème de la semaine · jusqu'au ${fmtDay(t.fin)}</span>
+    <span style="font-family: var(--titre); font-weight: 700; font-size: 19px; line-height: 1.25">${esc(t.titre)}</span>
+    ${t.description ? `<span class="small" style="color: #4A3E52">${esc(t.description)}</span>` : ''}
+    <span class="small" style="color: #7E2C42; font-weight: 600">Respecte-le dans tes preuves : +${POINTS_THEME} points</span>
+  </div>`;
 }
 function weekLabel() {
   const a = weekStart(); const b = new Date(a.getTime() + 6 * 864e5);
@@ -91,7 +120,8 @@ function defiState(num) {
 }
 function points(uid, since) {
   const t = since ? since.getTime() : 0;
-  const d = validatedSubs(uid).filter((s) => new Date(s.validated_at || s.created_at).getTime() >= t).length * POINTS_DEFI;
+  const inWin = validatedSubs(uid).filter((s) => new Date(s.validated_at || s.created_at).getTime() >= t);
+  const d = inWin.length * POINTS_DEFI + inWin.filter((s) => s.theme_ok).length * POINTS_THEME;
   const b = S.bonus.filter((x) => x.user_id === uid && new Date(x.created_at).getTime() >= t).reduce((a, x) => a + x.points, 0);
   return d + b;
 }
@@ -109,16 +139,21 @@ function sectionOf(uid) {
 
 // ---------- Données ----------
 async function loadAll() {
-  const [p, d, s, b, g] = await Promise.all([
+  const [p, d, s, b, g, ...rest] = await Promise.all([
     sb.from('profiles').select('*'),
     sb.from('defis').select('*').order('num'),
     sb.from('soumissions').select('*').order('created_at', { ascending: false }),
     sb.from('bonus').select('*'),
     sb.from('progression').select('*'),
+    sb.from('defis_secrets').select('*'),
+    sb.from('themes').select('*').order('created_at', { ascending: false }).limit(5),
   ]);
-  const err = p.error || d.error || s.error || b.error || g.error;
+  const [k, th] = rest;
+  const err = p.error || d.error || s.error || b.error || g.error || k.error || th.error;
   if (err) throw err;
-  S.profiles = p.data; S.defis = d.data; S.subs = s.data; S.bonus = b.data; S.prog = g.data;
+  S.profiles = p.data; S.defis = d.data; S.subs = s.data; S.bonus = b.data; S.prog = g.data; S.secrets = k.data;
+  const today = new Date().toISOString().slice(0, 10);
+  S.theme = th.data.find((x) => x.fin >= today) || null;
   S.me = profileById(S.user.id);
   S.loaded = true;
 }
@@ -244,6 +279,7 @@ function renderParcours() {
       <span class="small" style="color: #C9C6DD">La pratique avant la théorie : tu essaies d'abord, les astuces viennent après ta preuve.</span>
       <a href="#/historique" class="btn btn-light btn-small" style="margin-top: 4px">Voir mon historique</a>
     </div>
+    ${themeBanner()}
     ${curDefi ? `
     <a class="card lift a d2" href="#/defi/${curDefi.num}" style="display: block; overflow: hidden; text-decoration: none; color: inherit; box-shadow: 0 10px 30px rgba(20,27,77,.08)">
       <div style="position: relative; height: 190px; overflow: hidden"><img src="assets/developper.jpg" alt="" style="width: 100%; height: 100%; object-fit: cover; object-position: center 25%">
@@ -289,6 +325,16 @@ function renderDefi(num) {
     return show(`<div class="page" style="text-align: center; align-items: center; justify-content: center">${ICON.lock('#141B4D', 36)}<h1 style="font-size: 26px">Ce défi n'est pas encore ouvert</h1><p class="muted">Il s'ouvrira quand le défi précédent sera validé.</p><a class="btn" href="#/parcours" style="max-width: 280px">Retour au parcours</a></div>`, 'parcours');
   }
   const last = lastOwnSub(num);
+  const notions = d.notions || [];
+  const secret = S.secrets.find((x) => x.num === num) || {};
+  const okSub = S.subs.filter((x) => x.user_id === S.user.id && x.defi_num === num && x.statut === 'validee')[0];
+  const notionsBlock = notions.length && st !== 'done' ? `<div class="card a d2" style="padding: 18px; display: flex; flex-direction: column; gap: 10px">
+      <span class="tag" style="color: var(--rose-texte)">Les notions à chercher</span>
+      <p class="small" style="color: #3D3550">Avant de faire le défi, cherche ce que veulent dire ces mots (avec l'IA, Google ou YouTube) et écris tes définitions avec tes propres mots. L'explication complète s'ouvre après la validation de Maya.</p>
+      <div class="chips">${notions.map((n) => `<span class="chip" style="background: var(--rose-fond); border-color: var(--rose-pale); font-weight: 600">${esc(n)}</span>`).join('')}</div>
+    </div>` : '';
+  const prevDefs = (last && last.definitions) || {};
+  const defsFields = notions.map((n, i) => `<div class="field"><label for="def-${i}">Ta définition : ${esc(n)}</label><textarea id="def-${i}" name="def-${i}" maxlength="800" placeholder="Avec tes propres mots…">${st === 'redo' ? esc(prevDefs[n] || '') : ''}</textarea></div>`).join('');
   let action = '';
   if (st === 'todo' || st === 'redo') {
     action = `
@@ -303,11 +349,12 @@ function renderDefi(num) {
         <span class="small muted">Photo ou capture d'écran</span>
       </label>
       <input id="file" name="file" type="file" accept="image/*" style="position: absolute; width: 1px; height: 1px; opacity: 0">
+      ${defsFields}
       <div class="field"><label for="comment">Un mot pour Maya (facultatif)</label><textarea id="comment" name="comment" maxlength="600" placeholder="Ce que tu as trouvé facile ou difficile…"></textarea></div>
       <div id="proof-msg"></div>
       <button class="btn lift" type="submit">Envoyer ma preuve</button>
     </form>
-    <div style="display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 18px; background: var(--sable)">${ICON.lock('#141B4D', 20)}<span class="small" style="color: #3D3550">Les astuces et la question pour réfléchir s'ouvrent après ta preuve.</span></div>`;
+    <div style="display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 18px; background: var(--sable)">${ICON.lock('#141B4D', 20)}<span class="small" style="color: #3D3550">L'explication des notions, les astuces et la question pour réfléchir s'ouvrent après la validation de Maya.</span></div>`;
   } else if (st === 'sent') {
     action = `
     <div class="a d3" style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px 18px; border-radius: 24px; background: var(--rose-fond); text-align: center">
@@ -315,13 +362,17 @@ function renderDefi(num) {
       <span style="font-family: var(--titre); font-weight: 700; font-size: 20px">Preuve envoyée</span>
       <span style="font-size: 14px; line-height: 1.5; color: #4A3E52">Maya va la regarder. Dès qu'elle la valide, les astuces s'ouvrent ici.</span>
       <img data-path="${esc(last.fichier)}" alt="Ta capture envoyée" style="max-height: 200px; border-radius: 12px; margin-top: 6px">
-    </div>`;
+    </div>
+    ${defsHtml(last.definitions, 'Tes définitions envoyées')}`;
   } else {
     action = `
     <div class="a d3" style="display: flex; flex-direction: column; gap: 14px">
-      <div class="dark" style="display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-radius: 20px"><span style="font-family: var(--titre); font-weight: 700; font-size: 19px">Défi validé</span><span class="pill shine" style="font-size: 13px">+${POINTS_DEFI} pts</span></div>
-      <div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 8px"><span class="tag" style="color: var(--rose-texte)">Les astuces</span><p style="font-size: 15px; line-height: 1.55">${esc(d.astuce)}</p></div>
-      <div style="padding: 18px; border-radius: 20px; background: var(--rose-fond); display: flex; flex-direction: column; gap: 8px"><span class="tag" style="color: #7E2C42">Pour réfléchir</span><p style="font-family: var(--titre); font-style: italic; font-size: 18px; line-height: 1.4">${esc(d.question)}</p></div>
+      <div class="dark" style="display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-radius: 20px"><span style="font-family: var(--titre); font-weight: 700; font-size: 19px">Défi validé</span><span class="pill shine" style="font-size: 13px">+${POINTS_DEFI + (okSub && okSub.theme_ok ? POINTS_THEME : 0)} pts</span></div>
+      ${okSub && okSub.theme_ok ? `<div class="pill" style="align-self: flex-start; background: var(--rose-pale); color: #7E2C42">Thème de la semaine respecté · +${POINTS_THEME}</div>` : ''}
+      ${defsHtml(okSub && okSub.definitions, 'Tes définitions')}
+      ${secret.explication ? `<div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 10px"><span class="tag" style="color: var(--rose-texte)">L'explication détaillée</span>${explHtml(secret.explication)}</div>` : ''}
+      ${secret.astuce ? `<div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 8px"><span class="tag" style="color: var(--rose-texte)">Les astuces</span><p style="font-size: 15px; line-height: 1.55">${esc(secret.astuce)}</p></div>` : ''}
+      ${secret.question ? `<div style="padding: 18px; border-radius: 20px; background: var(--rose-fond); display: flex; flex-direction: column; gap: 8px"><span class="tag" style="color: #7E2C42">Pour réfléchir</span><p style="font-family: var(--titre); font-style: italic; font-size: 18px; line-height: 1.4">${esc(secret.question)}</p></div>` : ''}
       ${currentNum(S.user.id) ? `<a class="btn lift" href="#/defi/${currentNum(S.user.id)}">Défi suivant ${ICON.arrow}</a>` : `<a class="btn lift" href="#/parcours">Retour au parcours</a>`}
     </div>`;
   }
@@ -333,6 +384,7 @@ function renderDefi(num) {
   </div>
   <div class="page" style="gap: 20px">
     <div class="a d1" style="display: flex; flex-direction: column; gap: 8px"><span class="tag" style="color: var(--rose-texte)">Le défi</span><p style="font-size: 16px; line-height: 1.55">${esc(d.consigne)}</p></div>
+    ${notionsBlock}
     <div class="dark a d2" style="padding: 18px; display: flex; flex-direction: column; gap: 12px">
       <div style="display: flex; align-items: center; gap: 10px"><span class="shine" style="width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center">${ICON.spark}</span><span style="font-family: var(--titre); font-weight: 600; font-size: 18px">Coup de pouce IA</span></div>
       <span class="small" style="color: #C9C6DD">Copie ce message dans ChatGPT, Gemini ou Claude, et complète les crochets :</span>
@@ -370,6 +422,13 @@ async function sendProof(num, form) {
   const msg = document.getElementById('proof-msg');
   const file = form.file.files[0];
   if (!file) { msg.innerHTML = '<div class="error" role="alert">Ajoute d\'abord ta capture.</div>'; return; }
+  const definitions = {};
+  const notions = defiByNum(num)?.notions || [];
+  for (let i = 0; i < notions.length; i++) {
+    const v = (form[`def-${i}`]?.value || '').trim();
+    if (v.length < 3) { msg.innerHTML = `<div class="error" role="alert">Écris ta définition pour « ${esc(notions[i])} ».</div>`; return; }
+    definitions[notions[i]] = v;
+  }
   const btn = form.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Envoi en cours…';
   try {
     let blob;
@@ -377,7 +436,7 @@ async function sendProof(num, form) {
     const path = `${S.user.id}/defi-${num}-${Date.now()}.jpg`;
     const up = await sb.storage.from('preuves').upload(path, blob, { contentType: 'image/jpeg' });
     if (up.error) throw up.error;
-    const ins = await sb.from('soumissions').insert({ defi_num: num, fichier: path, commentaire: form.comment.value.trim() }).select().single();
+    const ins = await sb.from('soumissions').insert({ defi_num: num, fichier: path, commentaire: form.comment.value.trim(), definitions }).select().single();
     if (ins.error) throw ins.error;
     S.subs.unshift(ins.data);
     toast('Preuve envoyée à Maya !');
@@ -390,8 +449,8 @@ async function sendProof(num, form) {
 
 // ---------- Écran : classement ----------
 function renderClassement() {
-  const week = S.rankTab === 'semaine';
-  const rank = ranking(week ? weekStart() : null);
+  const week = S.rankTab === 'semaine'; const month = S.rankTab === 'mois';
+  const rank = ranking(week ? weekStart() : month ? monthStart() : null);
   const top = rank.filter((r) => r.pts > 0).slice(0, 3);
   const rest = rank.filter((r) => !top.includes(r));
   const best = members().map((p) => ({ p, n: weeklyDefis(p.id) })).sort((a, b) => b.n - a.n)[0];
@@ -399,15 +458,16 @@ function renderClassement() {
   const heights = [92, 128, 72]; const places = [2, 1, 3];
   show(`
   <div class="page">
-    <div class="a"><h1 style="font-size: 30px">Classement</h1><span class="small muted">${week ? `${weekLabel()} · remise à zéro chaque lundi` : 'Tous les points depuis le début'}</span></div>
-    <div class="a d1" role="tablist" style="display: grid; grid-template-columns: 1fr 1fr; padding: 5px; border-radius: 16px; background: var(--sable)">
-      ${[['semaine', 'Cette semaine'], ['total', 'Depuis le début']].map(([k, l]) => `<button type="button" role="tab" aria-selected="${S.rankTab === k}" data-act="tab" data-tab="${k}" style="min-height: 44px; border: 0; border-radius: 12px; font-size: 14px; font-weight: 600; background: ${S.rankTab === k ? 'var(--nuit)' : 'transparent'}; color: ${S.rankTab === k ? 'var(--creme)' : 'var(--gris)'}">${l}</button>`).join('')}
+    <div class="a"><h1 style="font-size: 30px">Classement</h1><span class="small muted">${week ? `${weekLabel()} · remise à zéro chaque lundi` : month ? `Total du mois de ${monthLabel()} · remis à zéro le 1er du mois` : 'Tous les points depuis le début'}</span></div>
+    <div class="a d1" role="tablist" style="display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 5px; border-radius: 16px; background: var(--sable)">
+      ${[['semaine', 'Semaine'], ['mois', 'Mois'], ['total', 'Depuis le début']].map(([k, l]) => `<button type="button" role="tab" aria-selected="${S.rankTab === k}" data-act="tab" data-tab="${k}" style="min-height: 44px; border: 0; border-radius: 12px; font-size: 14px; font-weight: 600; background: ${S.rankTab === k ? 'var(--nuit)' : 'transparent'}; color: ${S.rankTab === k ? 'var(--creme)' : 'var(--gris)'}">${l}</button>`).join('')}
     </div>
+    ${themeBanner('a d2')}
     <div class="a d2" style="position: relative; height: 280px; border-radius: 28px; overflow: hidden">
       <img class="zoom" src="assets/celebration.jpg" alt="Une jeune femme célèbre sa victoire sous des confettis dorés" style="width: 100%; height: 100%; object-fit: cover; object-position: center 20%">
       <div style="position: absolute; inset: 0; background: linear-gradient(to top, rgba(20,27,77,.9), rgba(20,27,77,0) 60%)"></div>
       <div style="position: absolute; left: 20px; right: 20px; bottom: 18px; color: var(--creme); display: flex; flex-direction: column; gap: 4px">
-        ${top[0] ? `<span class="tag" style="color: var(--or)">${week ? 'Reine de la semaine' : 'En tête depuis le début'}</span><span style="font-family: var(--titre); font-weight: 700; font-size: 26px; line-height: 1.1">${esc(top[0].p.prenom)}, <em style="font-weight: 500">${top[0].pts} points</em></span>`
+        ${top[0] ? `<span class="tag" style="color: var(--or)">${week ? 'Reine de la semaine' : month ? 'Reine du mois' : 'En tête depuis le début'}</span><span style="font-family: var(--titre); font-weight: 700; font-size: 26px; line-height: 1.1">${esc(top[0].p.prenom)}, <em style="font-weight: 500">${top[0].pts} points</em></span>`
           : `<span class="tag" style="color: var(--or)">La semaine commence</span><span style="font-family: var(--titre); font-weight: 700; font-size: 24px; line-height: 1.15">Le premier défi validé prend la couronne.</span>`}
       </div>
     </div>
@@ -426,7 +486,7 @@ function renderClassement() {
       <div class="chips">${rest.map((r) => `<a class="chip" href="#/membre/${r.p.id}">${esc(r.p.prenom)}</a>`).join('')}</div>
       <span class="small muted">Seul le top 3 est classé. Chaque action compte pour la suite.</span></div>` : ''}
     <div class="dark" style="padding: 20px; display: flex; flex-direction: column; gap: 12px"><h2 style="font-size: 20px">Comment gagner des points</h2>
-      ${[['Défi validé', '+100'], ['Action partagée dans le groupe', '+30'], ['Présence au rendez-vous', '+20']].map(([l, p]) => `<div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px"><span style="color: #E4E1F0">${l}</span><span class="pill" style="background: var(--or); color: var(--nuit)">${p}</span></div>`).join('')}
+      ${[['Défi validé', '+100'], ['Thème de la semaine respecté', '+150'], ['Action partagée dans le groupe', '+30'], ['Présence au rendez-vous', '+20']].map(([l, p]) => `<div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px"><span style="color: #E4E1F0">${l}</span><span class="pill" style="background: var(--or); color: var(--nuit)">${p}</span></div>`).join('')}
     </div>
   </div>`, 'classement');
 }
@@ -511,6 +571,16 @@ function renderMaya() {
   show(`
   <div class="page">
     <div class="a"><h1 style="font-size: 30px">Espace Maya</h1><span class="small muted">Valide les preuves et donne les points bonus.</span></div>
+    <div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px">
+      <h2 style="font-size: 20px">Thème de la semaine</h2>
+      ${S.theme ? `${themeBanner('')}<button type="button" class="btn btn-ghost" data-act="deltheme" data-id="${S.theme.id}">Retirer ce thème</button>` : '<p class="small muted">Aucun thème en cours. Les filles gagnent +150 points quand tu coches « Thème respecté » sur leur preuve.</p>'}
+      <form id="themeform" style="display: flex; flex-direction: column; gap: 12px">
+        <div class="field"><label for="th-titre">${S.theme ? 'Nouveau thème (remplace l\'actuel)' : 'Le thème'}</label><input id="th-titre" name="titre" maxlength="120" required placeholder="ex. Des photos soignées, à la lumière du jour"></div>
+        <div class="field"><label for="th-desc">Précisions (facultatif)</label><textarea id="th-desc" name="description" maxlength="600" placeholder="Ce que tu attends exactement…"></textarea></div>
+        <div class="field"><label for="th-fin">Jusqu'au</label><input id="th-fin" name="fin" type="date" required value="${(() => { const x = new Date(); x.setUTCDate(x.getUTCDate() + ((7 - x.getUTCDay()) % 7)); return x.toISOString().slice(0, 10); })()}"></div>
+        <button class="btn" type="submit">Publier le thème</button>
+      </form>
+    </div>
     <h2 style="font-size: 22px">Preuves à vérifier${pending.length ? ` (${pending.length})` : ''}</h2>
     ${pending.length ? pending.map((s) => {
       const p = profileById(s.user_id); const d = defiByNum(s.defi_num);
@@ -518,9 +588,11 @@ function renderMaya() {
         <div style="display: flex; gap: 12px; align-items: center"><div class="avatar">${esc(initials(p?.prenom))}</div>
           <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">${esc(p?.prenom || 'Membre')}</span><span class="small muted">Défi ${s.defi_num} · ${esc(d?.titre || '')} · ${ago(s.created_at)}</span></div></div>
         <p class="small muted">Attendu : ${esc(d?.preuve || '')}</p>
+        ${defsHtml(s.definitions, 'Ses définitions')}
         <img class="proof-img" data-path="${esc(s.fichier)}" alt="Preuve envoyée par ${esc(p?.prenom || 'une membre')}">
         ${s.commentaire ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--sable)">« ${esc(s.commentaire)} »</p>` : ''}
         <div class="field"><label for="r-${s.id}">Ton retour (obligatoire si c'est à refaire)</label><textarea id="r-${s.id}" maxlength="600" placeholder="Ce qui est bien, ce qu'elle peut améliorer…"></textarea></div>
+        ${S.theme ? `<label style="display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 14px; font-weight: 600"><input type="checkbox" id="t-${s.id}" style="width: 22px; height: 22px; accent-color: #A33E58"> Thème respecté « ${esc(S.theme.titre)} » · +${POINTS_THEME}</label>` : ''}
         <div class="row"><button class="btn btn-small" data-act="valider" data-id="${s.id}">Valider · +100</button><button class="btn btn-small btn-rose" data-act="refaire" data-id="${s.id}">À refaire</button></div>
       </div>`;
     }).join('') : '<div class="ok">Aucune preuve en attente. Tout est à jour.</div>'}
@@ -535,17 +607,27 @@ function renderMaya() {
       <p class="small muted">Envoie-lui l'adresse du site et le code d'invitation dans le groupe WhatsApp. Elle clique sur « Première fois ? Crée ton compte » et apparaît ici toute seule.</p>
     </div>
   </div>`, 'maya');
+  const tf = document.getElementById('themeform');
+  tf.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const titre = tf.titre.value.trim(); if (!titre) return;
+    const btn = tf.querySelector('button[type=submit]'); btn.disabled = true;
+    const { data, error } = await sb.from('themes').insert({ titre, description: tf.description.value.trim(), fin: tf.fin.value }).select().single();
+    if (error) { btn.disabled = false; return toast("Le thème n'a pas été publié : " + error.message); }
+    S.theme = data; toast('Thème publié !'); renderMaya();
+  });
 }
 async function decide(id, ok) {
   const retour = (document.getElementById(`r-${id}`)?.value || '').trim();
   if (!ok && !retour) return toast('Écris ton retour pour qu\'elle sache quoi refaire.');
-  const patch = ok ? { statut: 'validee', validated_at: new Date().toISOString(), retour } : { statut: 'a_refaire', retour };
+  const themeOk = ok && !!document.getElementById(`t-${id}`)?.checked;
+  const patch = ok ? { statut: 'validee', validated_at: new Date().toISOString(), retour, theme_ok: themeOk } : { statut: 'a_refaire', retour };
   const { error } = await sb.from('soumissions').update(patch).eq('id', id);
   if (error) return toast("Ça n'a pas marché : " + error.message);
   const sub = S.subs.find((s) => s.id === id);
   Object.assign(sub, patch);
-  if (ok) S.prog.push({ user_id: sub.user_id, defi_num: sub.defi_num, validated_at: patch.validated_at });
-  toast(ok ? 'Défi validé, +100 points !' : 'Renvoyé avec ton retour.');
+  if (ok) S.prog.push({ user_id: sub.user_id, defi_num: sub.defi_num, validated_at: patch.validated_at, theme_ok: themeOk });
+  toast(ok ? `Défi validé, +${POINTS_DEFI + (themeOk ? POINTS_THEME : 0)} points !` : 'Renvoyé avec ton retour.');
   renderMaya();
 }
 async function giveBonus(uid, pts, raison) {
@@ -585,6 +667,8 @@ function renderHistorique(uid) {
         </div>
         <img data-path="${esc(s.fichier)}" alt="Capture envoyée pour le défi ${s.defi_num}" style="max-height: 260px; width: 100%; object-fit: contain; background: var(--sable); border-radius: 14px">
         ${s.commentaire ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--sable)"><b>${isMe ? 'Ton mot' : 'Son mot'} :</b> ${esc(s.commentaire)}</p>` : ''}
+        ${defsHtml(s.definitions, isMe ? 'Tes définitions' : 'Ses définitions')}
+        ${s.theme_ok ? `<span class="pill" style="align-self: flex-start; background: var(--rose-pale); color: #7E2C42">Thème de la semaine respecté · +${POINTS_THEME}</span>` : ''}
         ${s.retour ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--rose-fond)"><b>Retour de Maya :</b> ${esc(s.retour)}</p>` : ''}
       </div>`;
     }).join('') : `<div class="card" style="padding: 22px; text-align: center"><p class="muted">Pas encore de preuve envoyée. ${isMe ? 'Ton premier défi t\'attend !' : ''}</p>${isMe ? '<a class="btn" href="#/parcours" style="margin-top: 14px">Aller à mon parcours</a>' : ''}</div>`}
@@ -681,6 +765,12 @@ app.addEventListener('click', async (e) => {
   } else if (act === 'tab') { S.rankTab = el.dataset.tab; renderClassement(); }
   else if (act === 'logout') { await sb.auth.signOut(); }
   else if (act === 'signup') { renderSignup(); }
+  else if (act === 'deltheme') {
+    el.disabled = true;
+    const { error } = await sb.from('themes').delete().eq('id', el.dataset.id);
+    if (error) { el.disabled = false; return toast('Impossible de retirer le thème.'); }
+    S.theme = null; toast('Thème retiré'); renderMaya();
+  }
   else if (act === 'delmsg') { el.disabled = true; await deleteMessage(el.dataset.id); }
   else if (act === 'login') { e.preventDefault(); renderLogin(); }
   else if (act === 'valider' || act === 'refaire') { el.disabled = true; await decide(el.dataset.id, act === 'valider'); }
