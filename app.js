@@ -17,7 +17,8 @@ const SECTION_IMG = {
 };
 const SECTION_WEEKS = { 'Les bases': 'Semaines 1 et 2', 'Community management': 'Semaines 3 et 4', 'E-commerce': 'Semaines 5 et 6' };
 
-const S = { user: null, me: null, profiles: [], defis: [], subs: [], bonus: [], rankTab: 'semaine', loaded: false };
+const S = { user: null, me: null, profiles: [], defis: [], subs: [], prog: [], bonus: [], messages: [], rankTab: 'semaine', loaded: false };
+let msgTimer = null;
 
 // ---------- Petits outils ----------
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,6 +37,7 @@ const ICON = {
     parcours: '<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/>',
     classement: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3"/>',
     membres: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>',
+    messages: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14h4"/>',
     maya: '<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
   },
 };
@@ -68,7 +70,7 @@ function ago(iso) {
 const members = () => S.profiles.filter((p) => !p.is_admin);
 const profileById = (id) => S.profiles.find((p) => p.id === id);
 const defiByNum = (n) => S.defis.find((d) => d.num === n);
-const validatedSubs = (uid) => S.subs.filter((s) => s.user_id === uid && s.statut === 'validee');
+const validatedSubs = (uid) => S.prog.filter((s) => s.user_id === uid);
 const validatedNums = (uid) => new Set(validatedSubs(uid).map((s) => s.defi_num));
 function currentNum(uid) {
   const done = validatedNums(uid);
@@ -107,27 +109,29 @@ function sectionOf(uid) {
 
 // ---------- Données ----------
 async function loadAll() {
-  const [p, d, s, b] = await Promise.all([
+  const [p, d, s, b, g] = await Promise.all([
     sb.from('profiles').select('*'),
     sb.from('defis').select('*').order('num'),
     sb.from('soumissions').select('*').order('created_at', { ascending: false }),
     sb.from('bonus').select('*'),
+    sb.from('progression').select('*'),
   ]);
-  const err = p.error || d.error || s.error || b.error;
+  const err = p.error || d.error || s.error || b.error || g.error;
   if (err) throw err;
-  S.profiles = p.data; S.defis = d.data; S.subs = s.data; S.bonus = b.data;
+  S.profiles = p.data; S.defis = d.data; S.subs = s.data; S.bonus = b.data; S.prog = g.data;
   S.me = profileById(S.user.id);
   S.loaded = true;
 }
 
 // ---------- Mise en page commune ----------
 function nav(active) {
-  const items = [['parcours', 'Parcours'], ['classement', 'Classement'], ['membres', 'Membres']];
-  if (S.me?.is_admin) items.push(['maya', 'Espace Maya']);
+  const items = [['parcours', 'Parcours'], ['classement', 'Classement'], ['messages', 'Messages'], ['membres', 'Membres']];
+  if (S.me?.is_admin) items.push(['maya', 'Maya']);
   return `<nav class="tabs" style="grid-template-columns: repeat(${items.length}, minmax(0, 1fr))">${items.map(([k, label]) =>
     `<a href="#/${k}" class="${k === active ? 'on' : ''}"${k === active ? ' aria-current="page"' : ''}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON.nav[k]}</svg>${label}</a>`).join('')}</nav>`;
 }
 function show(html, active) {
+  if (msgTimer && active !== 'messages') { clearInterval(msgTimer); msgTimer = null; }
   app.innerHTML = html + (active ? nav(active) : '');
   window.scrollTo(0, 0);
   loadSignedImages();
@@ -238,6 +242,7 @@ function renderParcours() {
       </div>
       <div class="bar"><div class="bar-in" style="width: ${total ? Math.round((done / total) * 100) : 0}%"></div></div>
       <span class="small" style="color: #C9C6DD">La pratique avant la théorie : tu essaies d'abord, les astuces viennent après ta preuve.</span>
+      <a href="#/historique" class="btn btn-light btn-small" style="margin-top: 4px">Voir mon historique</a>
     </div>
     ${curDefi ? `
     <a class="card lift a d2" href="#/defi/${curDefi.num}" style="display: block; overflow: hidden; text-decoration: none; color: inherit; box-shadow: 0 10px 30px rgba(20,27,77,.08)">
@@ -483,8 +488,9 @@ function renderMembre(id) {
       <div class="field"><label for="prenom">Prénom</label><input id="prenom" name="prenom" maxlength="40" value="${esc(p.prenom)}" required></div>
       <div class="field"><label for="activite">Mon activité, en une phrase</label><input id="activite" name="activite" maxlength="90" value="${esc(p.activite)}" placeholder="ex. Bijoux faits main, vendus sur WhatsApp"></div>
       <button class="btn" type="submit">Enregistrer</button>
+      <a class="btn btn-ghost" href="#/historique">Voir mon historique</a>
       <button class="btn btn-ghost" type="button" data-act="logout">Se déconnecter</button>
-    </form>` : `
+    </form>` : `${S.me.is_admin ? `<a class="btn" href="#/historique/${p.id}">Voir son historique (visible par toi seule)</a>` : ''}
     <div style="display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 18px; background: var(--rose-fond)"><span class="small" style="color: #4A3E52">Tu peux voir le parcours de ${esc(p.prenom)} pour t'inspirer. Seule elle peut le modifier.</span></div>`}
   </div>`, 'membres');
   const f = document.getElementById('me');
@@ -536,7 +542,9 @@ async function decide(id, ok) {
   const patch = ok ? { statut: 'validee', validated_at: new Date().toISOString(), retour } : { statut: 'a_refaire', retour };
   const { error } = await sb.from('soumissions').update(patch).eq('id', id);
   if (error) return toast("Ça n'a pas marché : " + error.message);
-  Object.assign(S.subs.find((s) => s.id === id), patch);
+  const sub = S.subs.find((s) => s.id === id);
+  Object.assign(sub, patch);
+  if (ok) S.prog.push({ user_id: sub.user_id, defi_num: sub.defi_num, validated_at: patch.validated_at });
   toast(ok ? 'Défi validé, +100 points !' : 'Renvoyé avec ton retour.');
   renderMaya();
 }
@@ -544,6 +552,107 @@ async function giveBonus(uid, pts, raison) {
   const { data, error } = await sb.from('bonus').insert({ user_id: uid, points: pts, raison }).select().single();
   if (error) return toast("Ça n'a pas marché : " + error.message);
   S.bonus.push(data); toast(`+${pts} points donnés`); renderMaya();
+}
+
+// ---------- Écran : historique (privé : la fille et Maya) ----------
+function renderHistorique(uid) {
+  if (uid !== S.user.id && !S.me.is_admin) return go('#/historique');
+  const p = profileById(uid);
+  if (!p) return go('#/parcours');
+  const isMe = uid === S.user.id;
+  const list = S.subs.filter((s) => s.user_id === uid).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  const nOk = list.filter((s) => s.statut === 'validee').length;
+  const nRedo = list.filter((s) => s.statut === 'a_refaire').length;
+  const fmt = (iso) => new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const badge = { validee: ['Validé', 'var(--nuit)', 'var(--creme)'], a_refaire: ['À refaire', 'var(--rose-pale)', '#7E2C42'], en_attente: ['En attente', 'var(--sable)', 'var(--nuit)'] };
+  show(`
+  <div class="page">
+    <div class="a"><a href="${isMe ? '#/parcours' : `#/membre/${uid}`}" class="small" style="font-weight: 600; text-decoration: none">← Retour</a>
+      <h1 style="font-size: 30px; margin-top: 8px">${isMe ? 'Mon historique' : `Historique de ${esc(p.prenom)}`}</h1>
+      <span class="small muted">${isMe ? 'Visible seulement par toi et Maya.' : `Visible seulement par ${esc(p.prenom)} et toi.`}</span></div>
+    <div class="dark a d1" style="padding: 18px 20px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; text-align: center">
+      <div><b style="font-family: var(--titre); font-size: 26px">${list.length}</b><div class="small" style="color: #C9C6DD">preuve${list.length > 1 ? 's' : ''} envoyée${list.length > 1 ? 's' : ''}</div></div>
+      <div><b style="font-family: var(--titre); font-size: 26px; color: var(--or)">${nOk}</b><div class="small" style="color: #C9C6DD">validée${nOk > 1 ? 's' : ''}</div></div>
+      <div><b style="font-family: var(--titre); font-size: 26px; color: var(--rose)">${nRedo}</b><div class="small" style="color: #C9C6DD">à refaire</div></div>
+    </div>
+    ${list.length ? `<p class="small muted">${isMe ? 'Ton' : 'Son'} premier pas : le ${fmt(list[0].created_at)}. Chaque erreur fait partie du chemin.</p>` : ''}
+    ${list.length ? list.map((s, i) => {
+      const d = defiByNum(s.defi_num); const [label, bg, fg] = badge[s.statut] || badge.en_attente;
+      return `<div class="card a d${Math.min(i + 1, 4)}" style="padding: 18px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px">
+          <div style="display: flex; flex-direction: column; gap: 2px"><span class="small" style="font-weight: 600; color: var(--rose-texte)">Défi ${s.defi_num} · ${esc(d?.section || '')}</span><span style="font-family: var(--titre); font-weight: 700; font-size: 18px">${esc(d?.titre || '')}</span><span class="small muted">Envoyé le ${fmt(s.created_at)}</span></div>
+          <span class="pill" style="background: ${bg}; color: ${fg}; flex-shrink: 0">${label}</span>
+        </div>
+        <img data-path="${esc(s.fichier)}" alt="Capture envoyée pour le défi ${s.defi_num}" style="max-height: 260px; width: 100%; object-fit: contain; background: var(--sable); border-radius: 14px">
+        ${s.commentaire ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--sable)"><b>${isMe ? 'Ton mot' : 'Son mot'} :</b> ${esc(s.commentaire)}</p>` : ''}
+        ${s.retour ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--rose-fond)"><b>Retour de Maya :</b> ${esc(s.retour)}</p>` : ''}
+      </div>`;
+    }).join('') : `<div class="card" style="padding: 22px; text-align: center"><p class="muted">Pas encore de preuve envoyée. ${isMe ? 'Ton premier défi t\'attend !' : ''}</p>${isMe ? '<a class="btn" href="#/parcours" style="margin-top: 14px">Aller à mon parcours</a>' : ''}</div>`}
+  </div>`, isMe ? 'parcours' : 'membres');
+}
+
+// ---------- Écran : messages du groupe ----------
+async function loadMessages() {
+  const { data, error } = await sb.from('messages').select('*').order('created_at', { ascending: false }).limit(200);
+  if (error) throw error;
+  S.messages = data.reverse();
+}
+function messageList() {
+  if (!S.messages.length) return '<p class="muted" style="text-align: center; padding: 30px 0">Aucun message pour l\'instant. Lance la discussion !</p>';
+  return S.messages.map((m) => {
+    const p = profileById(m.user_id); const mine = m.user_id === S.user.id; const isMaya = p?.is_admin;
+    const when = new Date(m.created_at).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+    return `<div style="display: flex; gap: 10px; align-items: flex-end; ${mine ? 'flex-direction: row-reverse' : ''}">
+      <div class="avatar" style="width: 34px; height: 34px; font-size: 13px; ${isMaya ? 'background: var(--nuit); color: var(--or)' : ''}">${esc(initials(p?.prenom))}</div>
+      <div style="max-width: 78%; display: flex; flex-direction: column; gap: 4px; ${mine ? 'align-items: flex-end' : ''}">
+        <span class="small muted">${esc(p?.prenom || 'Membre')}${isMaya ? ' · <b style="color: var(--rose-texte)">Mentor</b>' : ''} · ${when}</span>
+        <div style="padding: 12px 14px; border-radius: 18px; ${mine ? 'border-bottom-right-radius: 6px; background: var(--nuit); color: var(--creme)' : `border-bottom-left-radius: 6px; background: ${isMaya ? 'var(--rose-fond)' : '#fff'}; border: 1px solid var(--bord)`}; font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-break: break-word">${esc(m.contenu)}</div>
+        ${mine || S.me.is_admin ? `<button type="button" data-act="delmsg" data-id="${m.id}" style="border: 0; background: none; color: var(--gris); font-size: 12px; min-height: 28px; padding: 0 4px">Supprimer</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+}
+function scrollMessages() { const box = document.getElementById('msgs'); if (box) box.scrollIntoView({ block: 'end' }); }
+async function renderMessages() {
+  show(`
+  <div class="page" style="gap: 16px">
+    <div class="a"><h1 style="font-size: 30px">Messages</h1><span class="small muted">Pose tes questions, partage tes victoires. Tout le groupe peut lire.</span></div>
+    <div id="msgs" style="display: flex; flex-direction: column; gap: 14px"><div class="spinner" style="margin: 30px auto"></div></div>
+    <form id="msgform" class="card" style="position: sticky; bottom: 96px; padding: 10px; display: flex; gap: 8px; align-items: flex-end; box-shadow: 0 8px 24px rgba(20,27,77,.1)">
+      <label for="msg" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Ton message</label>
+      <textarea id="msg" name="msg" maxlength="1000" rows="1" placeholder="Écris ton message…" style="flex: 1; min-height: 48px; max-height: 140px; resize: none; border: 0; padding: 12px; line-height: 1.4; background: transparent"></textarea>
+      <button class="btn" type="submit" style="width: auto; min-height: 48px; padding: 0 16px" aria-label="Envoyer">${ICON.arrow}</button>
+    </form>
+  </div>`, 'messages');
+  const form = document.getElementById('msgform');
+  form.msg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 700) { e.preventDefault(); form.requestSubmit(); } });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const contenu = form.msg.value.trim(); if (!contenu) return;
+    const btn = form.querySelector('button'); btn.disabled = true;
+    const { data, error } = await sb.from('messages').insert({ contenu }).select().single();
+    btn.disabled = false;
+    if (error) return toast("Le message n'est pas parti. Réessaie.");
+    form.msg.value = ''; S.messages.push(data);
+    document.getElementById('msgs').innerHTML = messageList(); scrollMessages();
+  });
+  try { await loadMessages(); } catch { document.getElementById('msgs').innerHTML = '<div class="error">Impossible de charger les messages.</div>'; return; }
+  const box = document.getElementById('msgs'); if (!box) return;
+  box.innerHTML = messageList(); scrollMessages();
+  if (msgTimer) clearInterval(msgTimer);
+  msgTimer = setInterval(async () => {
+    if (!document.getElementById('msgs')) { clearInterval(msgTimer); msgTimer = null; return; }
+    const before = S.messages.length ? S.messages[S.messages.length - 1].id : null;
+    try { await loadMessages(); } catch { return; }
+    const after = S.messages.length ? S.messages[S.messages.length - 1].id : null;
+    if (before !== after) { document.getElementById('msgs').innerHTML = messageList(); scrollMessages(); }
+  }, 15000);
+}
+async function deleteMessage(id) {
+  const { error } = await sb.from('messages').delete().eq('id', id);
+  if (error) return toast("Impossible de supprimer ce message.");
+  S.messages = S.messages.filter((m) => m.id !== id);
+  document.getElementById('msgs').innerHTML = messageList();
 }
 
 // ---------- Navigation ----------
@@ -559,6 +668,8 @@ function route() {
   if (page === 'membre') return renderMembre(arg);
   if (page === 'moi') return renderMembre(S.user.id);
   if (page === 'maya') return renderMaya();
+  if (page === 'messages') return renderMessages();
+  if (page === 'historique') return renderHistorique(arg || S.user.id);
   return renderParcours();
 }
 app.addEventListener('click', async (e) => {
@@ -570,6 +681,7 @@ app.addEventListener('click', async (e) => {
   } else if (act === 'tab') { S.rankTab = el.dataset.tab; renderClassement(); }
   else if (act === 'logout') { await sb.auth.signOut(); }
   else if (act === 'signup') { renderSignup(); }
+  else if (act === 'delmsg') { el.disabled = true; await deleteMessage(el.dataset.id); }
   else if (act === 'login') { e.preventDefault(); renderLogin(); }
   else if (act === 'valider' || act === 'refaire') { el.disabled = true; await decide(el.dataset.id, act === 'valider'); }
   else if (act === 'bonus') { el.disabled = true; await giveBonus(el.dataset.id, Number(el.dataset.pts), el.dataset.raison); }
