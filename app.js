@@ -18,7 +18,7 @@ const SECTION_IMG = {
 };
 const SECTION_WEEKS = { 'Les bases': 'Semaines 1 et 2', 'Community management': 'Semaines 3 et 4', 'E-commerce': 'Semaines 5 et 6' };
 
-const S = { user: null, me: null, profiles: [], defis: [], subs: [], prog: [], bonus: [], messages: [], secrets: [], theme: null, rankTab: 'semaine', loaded: false };
+const S = { user: null, me: null, profiles: [], defis: [], subs: [], prog: [], bonus: [], messages: [], secrets: [], theme: null, tsubs: [], treus: [], themesAll: [], rankTab: 'semaine', loaded: false };
 let msgTimer = null;
 
 // ---------- Petits outils ----------
@@ -72,13 +72,15 @@ function defsHtml(defs, title) {
   if (!keys.length) return '';
   return `<div style="padding: 16px 18px; border-radius: 18px; background: var(--sable); display: flex; flex-direction: column; gap: 8px"><span class="tag" style="color: var(--rose-texte)">${title}</span>${keys.map((k) => `<p style="font-size: 14px; line-height: 1.5"><b>${esc(k)}</b> : ${esc(defs[k])}</p>`).join('')}</div>`;
 }
-function themeBanner(cls = 'a d1') {
+const themeDone = (uid, tid) => S.treus.some((r) => r.user_id === uid && r.theme_id === tid);
+function themeBanner(cls = 'a d1', withBtn = true) {
   const t = S.theme; if (!t) return '';
   return `<div class="${cls}" style="padding: 16px 18px; border-radius: 20px; background: var(--rose-fond); border: 1px solid var(--rose-pale); display: flex; flex-direction: column; gap: 4px">
     <span class="tag" style="color: #7E2C42">Thème de la semaine · jusqu'au ${fmtDay(t.fin)}</span>
     <span style="font-family: var(--titre); font-weight: 700; font-size: 19px; line-height: 1.25">${esc(t.titre)}</span>
     ${t.description ? `<span class="small" style="color: #4A3E52">${esc(t.description)}</span>` : ''}
-    <span class="small" style="color: #7E2C42; font-weight: 600">Respecte-le dans tes preuves : +${POINTS_THEME} points</span>
+    <span class="small" style="color: #7E2C42; font-weight: 600">${themeDone(S.user.id, t.id) ? `Thème réussi : +${POINTS_THEME} points gagnés` : `Participe et gagne +${POINTS_THEME} points`}</span>
+    ${withBtn && !S.me?.is_admin ? `<a href="#/theme" class="btn btn-small lift" style="margin-top: 8px">${themeDone(S.user.id, t.id) ? 'Voir ma participation' : 'Je participe au thème'} ${ICON.arrow}</a>` : ''}
   </div>`;
 }
 function weekLabel() {
@@ -97,6 +99,7 @@ function ago(iso) {
 
 // ---------- Calculs ----------
 const members = () => S.profiles.filter((p) => !p.is_admin);
+const themeById = (id) => S.themesAll.find((t) => t.id === id);
 const profileById = (id) => S.profiles.find((p) => p.id === id);
 const defiByNum = (n) => S.defis.find((d) => d.num === n);
 const validatedSubs = (uid) => S.prog.filter((s) => s.user_id === uid);
@@ -122,8 +125,9 @@ function points(uid, since) {
   const t = since ? since.getTime() : 0;
   const inWin = validatedSubs(uid).filter((s) => new Date(s.validated_at || s.created_at).getTime() >= t);
   const d = inWin.length * POINTS_DEFI + inWin.filter((s) => s.theme_ok).length * POINTS_THEME;
+  const th = S.treus.filter((r) => r.user_id === uid && new Date(r.validated_at).getTime() >= t).length * POINTS_THEME;
   const b = S.bonus.filter((x) => x.user_id === uid && new Date(x.created_at).getTime() >= t).reduce((a, x) => a + x.points, 0);
-  return d + b;
+  return d + th + b;
 }
 function weeklyDefis(uid) {
   const t = weekStart().getTime();
@@ -146,13 +150,16 @@ async function loadAll() {
     sb.from('bonus').select('*'),
     sb.from('progression').select('*'),
     sb.from('defis_secrets').select('*'),
-    sb.from('themes').select('*').order('created_at', { ascending: false }).limit(5),
+    sb.from('themes').select('*').order('created_at', { ascending: false }).limit(60),
+    sb.from('theme_preuves').select('*').order('created_at', { ascending: false }),
+    sb.from('theme_reussites').select('*'),
   ]);
-  const [k, th] = rest;
-  const err = p.error || d.error || s.error || b.error || g.error || k.error || th.error;
+  const [k, th, tp, tr] = rest;
+  const err = p.error || d.error || s.error || b.error || g.error || k.error || th.error || tp.error || tr.error;
   if (err) throw err;
-  S.profiles = p.data; S.defis = d.data; S.subs = s.data; S.bonus = b.data; S.prog = g.data; S.secrets = k.data;
+  S.profiles = p.data; S.defis = d.data; S.subs = s.data; S.bonus = b.data; S.prog = g.data; S.secrets = k.data; S.tsubs = tp.data; S.treus = tr.data;
   const today = new Date().toISOString().slice(0, 10);
+  S.themesAll = th.data;
   S.theme = th.data.find((x) => x.fin >= today) || null;
   S.me = profileById(S.user.id);
   S.loaded = true;
@@ -407,6 +414,70 @@ function renderDefi(num) {
     form.addEventListener('submit', (e) => { e.preventDefault(); sendProof(d.num, form); });
   }
 }
+// ---------- Écran : participer au thème ----------
+function renderTheme() {
+  const t = S.theme;
+  if (!t) return show(`<div class="page" style="text-align: center; align-items: center; justify-content: center"><h1 style="font-size: 26px">Pas de thème cette semaine</h1><p class="muted">Maya en publiera un bientôt.</p><a class="btn" href="#/parcours" style="max-width: 280px">Retour au parcours</a></div>`, 'parcours');
+  const mine = S.tsubs.filter((s) => s.user_id === S.user.id && s.theme_id === t.id);
+  const done = themeDone(S.user.id, t.id);
+  const lab = { validee: ['Validée', 'var(--nuit)', 'var(--creme)'], a_refaire: ['À refaire', 'var(--rose-pale)', '#7E2C42'], en_attente: ['En attente de Maya', 'var(--sable)', 'var(--nuit)'] };
+  show(`
+  <div class="page" style="gap: 20px">
+    <div class="a"><a href="#/parcours" class="small" style="font-weight: 600; text-decoration: none">← Retour</a><h1 style="font-size: 28px; margin-top: 8px">Le thème de la semaine</h1></div>
+    ${themeBanner('a d1', false)}
+    ${done ? `<div class="dark a d2" style="display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-radius: 20px"><span style="font-family: var(--titre); font-weight: 700; font-size: 18px">Thème réussi</span><span class="pill shine" style="font-size: 13px">+${POINTS_THEME} pts</span></div>` : ''}
+    <form id="tproof" class="a d2" style="display: flex; flex-direction: column; gap: 12px">
+      <span class="tag" style="color: var(--rose-texte)">${mine.length ? 'Envoyer une autre preuve' : 'Ta participation'}</span>
+      <p class="muted" style="font-size: 14px; line-height: 1.5">Montre ce que tu as fait pour ce thème avec une capture. Tu peux envoyer plusieurs preuves : les ${POINTS_THEME} points comptent une fois, dès que Maya en valide une.</p>
+      <label for="file" class="card" style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 16px; border: 2px dashed var(--rose); cursor: pointer; text-align: center">
+        <img id="preview" alt="Aperçu de ta capture" style="display: none; max-height: 220px; border-radius: 12px">
+        <span id="pick-icon">${ICON.photo}</span>
+        <span id="pick-label" style="font-size: 15px; font-weight: 600">Ajoute ta capture</span>
+        <span class="small muted">Photo ou capture d'écran</span>
+      </label>
+      <input id="file" name="file" type="file" accept="image/*" style="position: absolute; width: 1px; height: 1px; opacity: 0">
+      <div class="field"><label for="comment">Explique ce que tu as fait (facultatif)</label><textarea id="comment" name="comment" maxlength="600" placeholder="Ce que tu as fait pour respecter le thème…"></textarea></div>
+      <div id="proof-msg"></div>
+      <button class="btn lift" type="submit">Envoyer ma participation</button>
+    </form>
+    ${mine.length ? `<h2 style="font-size: 20px">Mes envois pour ce thème</h2>` + mine.map((s) => { const [l, bg, fg] = lab[s.statut] || lab.en_attente; return `<div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px"><span class="small muted">${ago(s.created_at)}</span><span class="pill" style="background: ${bg}; color: ${fg}">${l}</span></div>
+      <img data-path="${esc(s.fichier)}" alt="Ta capture envoyée pour le thème" style="max-height: 220px; width: 100%; object-fit: contain; background: var(--sable); border-radius: 12px">
+      ${s.commentaire ? `<p style="font-size: 14px; line-height: 1.5"><b>Ton mot :</b> ${esc(s.commentaire)}</p>` : ''}
+      ${s.retour ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--rose-fond)"><b>Retour de Maya :</b> ${esc(s.retour)}</p>` : ''}
+    </div>`; }).join('') : ''}
+  </div>`, 'parcours');
+  const form = document.getElementById('tproof');
+  form.file.addEventListener('change', () => {
+    const f = form.file.files[0]; if (!f) return;
+    const prev = document.getElementById('preview');
+    prev.src = URL.createObjectURL(f); prev.style.display = 'block';
+    document.getElementById('pick-icon').style.display = 'none';
+    document.getElementById('pick-label').textContent = 'Changer de capture';
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById('proof-msg');
+    const file = form.file.files[0];
+    if (!file) { msg.innerHTML = '<div class="error" role="alert">Ajoute d\'abord ta capture.</div>'; return; }
+    const btn = form.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Envoi en cours…';
+    try {
+      let blob;
+      try { blob = await compress(file); } catch { throw new Error("Cette image n'a pas pu être lue. Essaie une capture d'écran en JPG ou PNG."); }
+      const path = `${S.user.id}/theme-${t.id}-${Date.now()}.jpg`;
+      const up = await sb.storage.from('preuves').upload(path, blob, { contentType: 'image/jpeg' });
+      if (up.error) throw up.error;
+      const ins = await sb.from('theme_preuves').insert({ theme_id: t.id, fichier: path, commentaire: form.comment.value.trim() }).select().single();
+      if (ins.error) throw ins.error;
+      S.tsubs.unshift(ins.data);
+      toast('Participation envoyée à Maya !');
+      renderTheme();
+    } catch (err) {
+      msg.innerHTML = `<div class="error" role="alert">${esc(err.message || "L'envoi n'a pas marché. Vérifie ta connexion et réessaie.")}</div>`;
+      btn.disabled = false; btn.textContent = 'Envoyer ma participation';
+    }
+  });
+}
 async function compress(file) {
   const url = URL.createObjectURL(file);
   try {
@@ -486,7 +557,7 @@ function renderClassement() {
       <div class="chips">${rest.map((r) => `<a class="chip" href="#/membre/${r.p.id}">${esc(r.p.prenom)}</a>`).join('')}</div>
       <span class="small muted">Seul le top 3 est classé. Chaque action compte pour la suite.</span></div>` : ''}
     <div class="dark" style="padding: 20px; display: flex; flex-direction: column; gap: 12px"><h2 style="font-size: 20px">Comment gagner des points</h2>
-      ${[['Défi validé', '+100'], ['Thème de la semaine respecté', '+150'], ['Action partagée dans le groupe', '+30'], ['Présence au rendez-vous', '+20']].map(([l, p]) => `<div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px"><span style="color: #E4E1F0">${l}</span><span class="pill" style="background: var(--or); color: var(--nuit)">${p}</span></div>`).join('')}
+      ${[['Défi validé', '+100'], ['Thème de la semaine réussi', '+150'], ['Action partagée dans le groupe', '+30'], ['Présence au rendez-vous', '+20']].map(([l, p]) => `<div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px"><span style="color: #E4E1F0">${l}</span><span class="pill" style="background: var(--or); color: var(--nuit)">${p}</span></div>`).join('')}
     </div>
   </div>`, 'classement');
 }
@@ -568,12 +639,13 @@ function renderMembre(id) {
 function renderMaya() {
   if (!S.me.is_admin) return go('#/parcours');
   const pending = S.subs.filter((s) => s.statut === 'en_attente').sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  const tpending = S.tsubs.filter((s) => s.statut === 'en_attente').sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
   show(`
   <div class="page">
     <div class="a"><h1 style="font-size: 30px">Espace Maya</h1><span class="small muted">Valide les preuves et donne les points bonus.</span></div>
     <div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px">
       <h2 style="font-size: 20px">Thème de la semaine</h2>
-      ${S.theme ? `${themeBanner('')}<button type="button" class="btn btn-ghost" data-act="deltheme" data-id="${S.theme.id}">Retirer ce thème</button>` : '<p class="small muted">Aucun thème en cours. Les filles gagnent +150 points quand tu coches « Thème respecté » sur leur preuve.</p>'}
+      ${S.theme ? `${themeBanner('', false)}<button type="button" class="btn btn-ghost" data-act="deltheme" data-id="${S.theme.id}">Retirer ce thème</button>` : '<p class="small muted">Aucun thème en cours. Quand tu en publies un, chaque fille peut y participer avec une capture. Tu valides ici, et elle gagne +150 points (une fois par thème).</p>'}
       <form id="themeform" style="display: flex; flex-direction: column; gap: 12px">
         <div class="field"><label for="th-titre">${S.theme ? 'Nouveau thème (remplace l\'actuel)' : 'Le thème'}</label><input id="th-titre" name="titre" maxlength="120" required placeholder="ex. Des photos soignées, à la lumière du jour"></div>
         <div class="field"><label for="th-desc">Précisions (facultatif)</label><textarea id="th-desc" name="description" maxlength="600" placeholder="Ce que tu attends exactement…"></textarea></div>
@@ -581,7 +653,20 @@ function renderMaya() {
         <button class="btn" type="submit">Publier le thème</button>
       </form>
     </div>
-    <h2 style="font-size: 22px">Preuves à vérifier${pending.length ? ` (${pending.length})` : ''}</h2>
+    <h2 style="font-size: 22px">Participations au thème${tpending.length ? ` (${tpending.length})` : ''}</h2>
+    ${tpending.length ? tpending.map((s) => {
+      const p = profileById(s.user_id); const t = themeById(s.theme_id); const already = themeDone(s.user_id, s.theme_id);
+      return `<div class="card a" style="padding: 18px; display: flex; flex-direction: column; gap: 12px">
+        <div style="display: flex; gap: 12px; align-items: center"><div class="avatar">${esc(initials(p?.prenom))}</div>
+          <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">${esc(p?.prenom || 'Membre')}</span><span class="small muted">Thème « ${esc(t?.titre || '')} » · ${ago(s.created_at)}</span></div></div>
+        <img class="proof-img" data-path="${esc(s.fichier)}" alt="Participation au thème envoyée par ${esc(p?.prenom || 'une membre')}">
+        ${s.commentaire ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--sable)">« ${esc(s.commentaire)} »</p>` : ''}
+        ${already ? `<p class="small" style="color: #7E2C42; font-weight: 600">Elle a déjà gagné les ${POINTS_THEME} points pour ce thème : cette preuve n'en rapporte pas d'autres.</p>` : ''}
+        <div class="field"><label for="tr-${s.id}">Ton retour (obligatoire si c'est à refaire)</label><textarea id="tr-${s.id}" maxlength="600" placeholder="Ce qui est bien, ce qu'elle peut améliorer…"></textarea></div>
+        <div class="row"><button class="btn btn-small" data-act="tvalider" data-id="${s.id}">Valider${already ? '' : ` · +${POINTS_THEME}`}</button><button class="btn btn-small btn-rose" data-act="trefaire" data-id="${s.id}">À refaire</button></div>
+      </div>`;
+    }).join('') : '<div class="ok">Aucune participation au thème en attente.</div>'}
+    <h2 style="font-size: 22px">Preuves des défis à vérifier${pending.length ? ` (${pending.length})` : ''}</h2>
     ${pending.length ? pending.map((s) => {
       const p = profileById(s.user_id); const d = defiByNum(s.defi_num);
       return `<div class="card a" style="padding: 18px; display: flex; flex-direction: column; gap: 12px" data-sub="${s.id}">
@@ -592,7 +677,6 @@ function renderMaya() {
         <img class="proof-img" data-path="${esc(s.fichier)}" alt="Preuve envoyée par ${esc(p?.prenom || 'une membre')}">
         ${s.commentaire ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--sable)">« ${esc(s.commentaire)} »</p>` : ''}
         <div class="field"><label for="r-${s.id}">Ton retour (obligatoire si c'est à refaire)</label><textarea id="r-${s.id}" maxlength="600" placeholder="Ce qui est bien, ce qu'elle peut améliorer…"></textarea></div>
-        ${S.theme ? `<label style="display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 14px; font-weight: 600"><input type="checkbox" id="t-${s.id}" style="width: 22px; height: 22px; accent-color: #A33E58"> Thème respecté « ${esc(S.theme.titre)} » · +${POINTS_THEME}</label>` : ''}
         <div class="row"><button class="btn btn-small" data-act="valider" data-id="${s.id}">Valider · +100</button><button class="btn btn-small btn-rose" data-act="refaire" data-id="${s.id}">À refaire</button></div>
       </div>`;
     }).join('') : '<div class="ok">Aucune preuve en attente. Tout est à jour.</div>'}
@@ -614,13 +698,13 @@ function renderMaya() {
     const btn = tf.querySelector('button[type=submit]'); btn.disabled = true;
     const { data, error } = await sb.from('themes').insert({ titre, description: tf.description.value.trim(), fin: tf.fin.value }).select().single();
     if (error) { btn.disabled = false; return toast("Le thème n'a pas été publié : " + error.message); }
-    S.theme = data; toast('Thème publié !'); renderMaya();
+    S.theme = data; S.themesAll.unshift(data); toast('Thème publié !'); renderMaya();
   });
 }
 async function decide(id, ok) {
   const retour = (document.getElementById(`r-${id}`)?.value || '').trim();
   if (!ok && !retour) return toast('Écris ton retour pour qu\'elle sache quoi refaire.');
-  const themeOk = ok && !!document.getElementById(`t-${id}`)?.checked;
+  const themeOk = false;
   const patch = ok ? { statut: 'validee', validated_at: new Date().toISOString(), retour, theme_ok: themeOk } : { statut: 'a_refaire', retour };
   const { error } = await sb.from('soumissions').update(patch).eq('id', id);
   if (error) return toast("Ça n'a pas marché : " + error.message);
@@ -630,6 +714,19 @@ async function decide(id, ok) {
   toast(ok ? `Défi validé, +${POINTS_DEFI + (themeOk ? POINTS_THEME : 0)} points !` : 'Renvoyé avec ton retour.');
   renderMaya();
 }
+async function decideTheme(id, ok) {
+  const retour = (document.getElementById(`tr-${id}`)?.value || '').trim();
+  if (!ok && !retour) return toast('Écris ton retour pour qu\'elle sache quoi refaire.');
+  const sub = S.tsubs.find((s) => s.id === id);
+  const first = ok && !themeDone(sub.user_id, sub.theme_id);
+  const patch = ok ? { statut: 'validee', validated_at: new Date().toISOString(), retour } : { statut: 'a_refaire', retour };
+  const { error } = await sb.from('theme_preuves').update(patch).eq('id', id);
+  if (error) return toast("Ça n'a pas marché : " + error.message);
+  Object.assign(sub, patch);
+  if (first) S.treus.push({ user_id: sub.user_id, theme_id: sub.theme_id, validated_at: patch.validated_at });
+  toast(ok ? (first ? `Thème validé, +${POINTS_THEME} points !` : 'Validé (points déjà gagnés pour ce thème).') : 'Renvoyé avec ton retour.');
+  renderMaya();
+}
 async function giveBonus(uid, pts, raison) {
   const { data, error } = await sb.from('bonus').insert({ user_id: uid, points: pts, raison }).select().single();
   if (error) return toast("Ça n'a pas marché : " + error.message);
@@ -637,6 +734,22 @@ async function giveBonus(uid, pts, raison) {
 }
 
 // ---------- Écran : historique (privé : la fille et Maya) ----------
+function themeHistory(uid, isMe, fmt, badge) {
+  const list = S.tsubs.filter((s) => s.user_id === uid).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  if (!list.length) return '';
+  return `<h2 style="font-size: 20px; margin-top: 6px">Participations aux thèmes</h2>` + list.map((s) => {
+    const t = themeById(s.theme_id); const [label, bg, fg] = badge[s.statut] || badge.en_attente;
+    return `<div class="card" style="padding: 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px">
+        <div style="display: flex; flex-direction: column; gap: 2px"><span class="small" style="font-weight: 600; color: var(--rose-texte)">Thème de la semaine</span><span style="font-family: var(--titre); font-weight: 700; font-size: 18px">${esc(t?.titre || 'Thème')}</span><span class="small muted">Envoyé le ${fmt(s.created_at)}</span></div>
+        <span class="pill" style="background: ${bg}; color: ${fg}; flex-shrink: 0">${label}</span>
+      </div>
+      <img data-path="${esc(s.fichier)}" alt="Capture envoyée pour le thème" style="max-height: 260px; width: 100%; object-fit: contain; background: var(--sable); border-radius: 14px">
+      ${s.commentaire ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--sable)"><b>${isMe ? 'Ton mot' : 'Son mot'} :</b> ${esc(s.commentaire)}</p>` : ''}
+      ${s.retour ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--rose-fond)"><b>Retour de Maya :</b> ${esc(s.retour)}</p>` : ''}
+    </div>`;
+  }).join('');
+}
 function renderHistorique(uid) {
   if (uid !== S.user.id && !S.me.is_admin) return go('#/historique');
   const p = profileById(uid);
@@ -671,7 +784,7 @@ function renderHistorique(uid) {
         ${s.theme_ok ? `<span class="pill" style="align-self: flex-start; background: var(--rose-pale); color: #7E2C42">Thème de la semaine respecté · +${POINTS_THEME}</span>` : ''}
         ${s.retour ? `<p style="font-size: 14px; line-height: 1.5; padding: 12px 14px; border-radius: 14px; background: var(--rose-fond)"><b>Retour de Maya :</b> ${esc(s.retour)}</p>` : ''}
       </div>`;
-    }).join('') : `<div class="card" style="padding: 22px; text-align: center"><p class="muted">Pas encore de preuve envoyée. ${isMe ? 'Ton premier défi t\'attend !' : ''}</p>${isMe ? '<a class="btn" href="#/parcours" style="margin-top: 14px">Aller à mon parcours</a>' : ''}</div>`}
+    }).join('') + themeHistory(uid, isMe, fmt, badge) : `${themeHistory(uid, isMe, fmt, badge)}<div class="card" style="padding: 22px; text-align: center"><p class="muted">Pas encore de preuve envoyée. ${isMe ? 'Ton premier défi t\'attend !' : ''}</p>${isMe ? '<a class="btn" href="#/parcours" style="margin-top: 14px">Aller à mon parcours</a>' : ''}</div>`}
   </div>`, isMe ? 'parcours' : 'membres');
 }
 
@@ -748,6 +861,7 @@ function route() {
   const [, page, arg] = (location.hash || '#/parcours').split('/');
   if (page === 'defi') return renderDefi(Number(arg));
   if (page === 'classement') return renderClassement();
+  if (page === 'theme') return renderTheme();
   if (page === 'membres') return renderMembres();
   if (page === 'membre') return renderMembre(arg);
   if (page === 'moi') return renderMembre(S.user.id);
@@ -773,6 +887,7 @@ app.addEventListener('click', async (e) => {
   }
   else if (act === 'delmsg') { el.disabled = true; await deleteMessage(el.dataset.id); }
   else if (act === 'login') { e.preventDefault(); renderLogin(); }
+  else if (act === 'tvalider' || act === 'trefaire') { el.disabled = true; await decideTheme(el.dataset.id, act === 'tvalider'); }
   else if (act === 'valider' || act === 'refaire') { el.disabled = true; await decide(el.dataset.id, act === 'valider'); }
   else if (act === 'bonus') { el.disabled = true; await giveBonus(el.dataset.id, Number(el.dataset.pts), el.dataset.raison); }
 });
